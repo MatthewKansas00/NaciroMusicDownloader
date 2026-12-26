@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>NaciroMusic.Gui</RootNamespace>
+    <AssemblyName>Naciro Music Downloader</AssemblyName>
+    <AssemblyTitle>Naciro Music Downloader</AssemblyTitle>
+    <Product>Naciro音乐下载器</Product>
+    <Company>Naciro</Company>
+    <Version>1.0</Version>
+    <InformationalVersion>1.0</InformationalVersion>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NaciroMusic.Core/NaciroMusic.Core.csproj" />
+    <ProjectReference Include="../NaciroMusic.Downloader/NaciroMusic.Downloader.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="icon.ico" Condition="Exists('icon.ico')" />
+    <Resource Include="contact.png" Condition="Exists('contact.png')" />
+  </ItemGroup>
+</Project>

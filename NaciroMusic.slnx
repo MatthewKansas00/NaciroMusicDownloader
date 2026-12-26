@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NaciroMusic.Core/NaciroMusic.Core.csproj" />
+    <Project Path="src/NaciroMusic.Downloader/NaciroMusic.Downloader.csproj" />
+    <Project Path="src/NaciroMusic.Gui/NaciroMusic.Gui.csproj" />
+  </Folder>
+</Solution>

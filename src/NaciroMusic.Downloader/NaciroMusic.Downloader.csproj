@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>NaciroMusic.Downloader</RootNamespace>
+    <AssemblyName>NaciroMusic.Downloader</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NaciroMusic.Core/NaciroMusic.Core.csproj" />
+  </ItemGroup>
+</Project>
