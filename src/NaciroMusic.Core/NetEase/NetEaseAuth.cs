@@ -10,7 +10,7 @@ public static class NetEaseAuth
 {
     public static string Dir => Config.NetEaseDir;
 
-    public static string Save(Dictionary<string, string> cookies, string uid, string source = "netease_qr", string nickname = "")
+    public static string Save(Dictionary<string, string> cookies, string uid, string source = "netease_qr", string nickname = "", string avatar = "")
     {
         Directory.CreateDirectory(Config.NetEaseDir);
         var payload = new JsonObject
@@ -19,6 +19,7 @@ public static class NetEaseAuth
             ["cookies"] = CookiesJson(cookies),
             ["uin"] = uid ?? "",
             ["nickname"] = nickname ?? "",
+            ["avatar"] = avatar ?? "",
             ["source"] = source,
             ["saved_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
         };
@@ -66,8 +67,9 @@ public static class NetEaseAuth
         var uid = Jsonx.Str(info, "user_id");
         if (string.IsNullOrEmpty(uid)) throw new AuthError("Cookie 无效或已过期，没有取到网易云账号信息");
         var nick = Jsonx.Str(info, "nick");
+        var avatar = Jsonx.Str(info, "avatar");
         if (jar.ContainsKey("MUSIC_U_M") && !jar.ContainsKey("MUSIC_U")) jar["MUSIC_U"] = jar["MUSIC_U_M"];
-        var file = Save(jar, uid, "cookie", nick);
+        var file = Save(jar, uid, "cookie", nick, avatar);
         return new JsonObject { ["uin"] = uid, ["nick"] = nick, ["cookies"] = jar.Count, ["file"] = file };
     }
 
@@ -86,8 +88,9 @@ public static class NetEaseAuth
         var uid = Jsonx.Str(info, "user_id");
         if (string.IsNullOrEmpty(uid)) throw new AuthError("浏览器里还没有完成网易云登录，请重试");
         var nick = Jsonx.Str(info, "nick");
+        var avatar = Jsonx.Str(info, "avatar");
         if (jar.ContainsKey("MUSIC_U_M") && !jar.ContainsKey("MUSIC_U")) jar["MUSIC_U"] = jar["MUSIC_U_M"];
-        var file = Save(jar, uid, "browser", nick);
+        var file = Save(jar, uid, "browser", nick, avatar);
         return new JsonObject { ["uin"] = uid, ["nick"] = nick, ["cookies"] = jar.Count, ["file"] = file, ["reused"] = reused != null };
     }
 

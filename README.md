@@ -28,6 +28,7 @@ NaciroMusicDownloader/
     │   │   ├── NetEaseAccounts.cs   网易云多账号库 netease/accounts/<uid>.bin
     │   │   └── NetEaseBrowserQr.cs  网易云网页二维码（后台无窗口浏览器打开 music.163.com，CDP 截图二维码 + 读 cookie）
     │   ├── Export/Formats.cs        csv/json/jsonl/md/txt/m3u8/xlsx
+    │   ├── Update/UpdateChecker.cs 自动更新（GitHub Releases 查询 / 下载 / 解压 / 替换自身）
     │   └── Errors.cs / Cache.cs / Config.cs / Models.cs / Jsonx.cs
     ├── NaciroMusic.Downloader/      下载库
     │   ├── VKey.cs                  QQ 取地址、音质降档、试听判定、HEAD 验证
@@ -43,6 +44,8 @@ NaciroMusicDownloader/
         ├── AccountMenu.cs           多账号切换浮层
         ├── DownloadCenter.cs        窗口层下载中心（切页不中断）
         ├── AboutDialog.cs / ContactDialog.cs   关于窗口 / 联系作者（QQ 二维码）
+        ├── UpdateDialog.cs          自动更新弹窗（询问 → 下载进度 → 立即重启）
+        ├── SettingsDialog.cs / ThemeManager.cs  设置窗口（外观三态）/ 主题管理（跟随系统）
         └── MainWindow.cs / SidebarView.cs / Popover.cs / QuickSelect.cs / Theme.cs / Store.cs / Runtime.cs / App.cs
 ```
 
@@ -110,6 +113,34 @@ Debug 产物：`src/NaciroMusic.Gui/bin/Debug/net10.0-windows/Naciro Music Downl
 
 > 各版本下载见仓库的 [Releases](https://github.com/MatthewKansas00/NaciroMusicDownloader/releases) 页面。
 
+### 自动更新
+
+程序**每次启动时静默检查一次**更新：通过 GitHub API 读取仓库最新 Release，与本机版本号比对（`v1.0` → `1.0`，按「主版本 + 连续递增的次版本号」比较）。发现新版本才弹窗询问是否下载，确认后下载 zip、解压并提示「立即重启」完成替换。
+
+- 检查失败（无网络 / 被墙 / API 限流 / 下载失败）一律**静默忽略**，不打扰使用。
+- 替换仅在用户点「立即重启」时执行：先把旧 exe 改名，再放入新 exe 并退出重启。
+- 当前 exe 目录无写入权限时提示「更新失败」并说明原因，引导到 Releases 页面手动下载。
+- 只认正式版（draft / pre-release 不纳入自动更新）。
+
+### 外观 / 深色模式
+
+左侧栏底部新增「设置」项，打开设置窗口可切换「外观」三态：
+
+- **跟随系统**（默认）：按 Windows 系统主题自动切换浅色 / 深色，系统切换时程序实时跟随（无需重启）。
+- **浅色** / **深色**：强制使用对应外观。
+- 选择会保存到 `gui.json`，下次启动记住。
+
+### 下载队列：暂停 / 继续
+
+- 每行歌曲前有暂停（双竖线）/ 继续（三角形）按钮；队列顶部同一列有「暂停全部 / 开始全部」总开关。
+- 暂停会取消当前网络请求并保留 `.part` 文件，恢复时重新获取播放地址后按 HTTP Range 从断点续传；服务端不支持 Range 时自动从头下载。
+- 状态文案统一为「正在获取音源 / 排队中 / 下载中 / 正在写入信息 / 已暂停 / 完成 / 失败 / 已存在 / 已取消」。
+
+### 窗口自适应与滚动条
+
+- 三页全部随窗口大小重新布局：左侧栏贴底、歌单列表栏与曲目表按宽度伸缩，搜索框、按钮、队列页顶部按钮贴右对齐。
+- 「我的歌单」曲目表与「搜索歌曲」结果表支持滚轮、滚动条按住拖动（1:1 跟手，悬停时加粗加深）。
+
 如需自行构建发布包：
 
 ```
@@ -124,8 +155,9 @@ dotnet publish src/NaciroMusic.Gui/NaciroMusic.Gui.csproj -c Release -r win-x64 
 - 登录态：`%APPDATA%\qqmusic-tool\session.bin`（`QQM1 + DPAPI 密文`，兼容旧 `QQM0`）与 `accounts\<uin>.bin`；网易云为 `netease\session.bin` 与 `netease\accounts\<uid>.bin`（同样格式，独立目录避免 uid/uin 重名冲突）。
 - 缓存：`%APPDATA%\qqmusic-tool\cache`（歌单/曲目缓存按账号隔离）。
 - 浏览器配置：`%APPDATA%\qqmusic-tool\browser\`（浏览器登录的临时 profile，登录完成后尽力删除，不持久化明文 Cookie）。
+- 更新临时目录：`%APPDATA%\qqmusic-tool\_update\`（下载的更新包与解压产物，替换完成后删除）。
 - 日志：`%APPDATA%\qqmusic-tool\debug.log`。
-- GUI 偏好：`%APPDATA%\qqmusic-tool\gui.json`。
+- GUI 偏好：`%APPDATA%\qqmusic-tool\gui.json`（含外观主题 `theme`：`system` / `light` / `dark`）。
 - 默认目录：`音乐\QQ音乐下载` / `音乐\QQ音乐歌单导出`。
 
 ## 第三方依赖

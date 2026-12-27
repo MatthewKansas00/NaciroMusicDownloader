@@ -19,7 +19,7 @@ namespace NaciroMusic.Gui;
 /// 功能与原版逐条一致：Ctrl 多选歌单、快速选中（回车/红框报错/说明浮层）、
 /// 导出歌单与下载选中歌曲各自的设置浮层（格式/目录/打开文件夹）。
 /// </summary>
-public sealed class ExportView : UserControl, IClientAware, IPageAware
+public sealed class ExportView : UserControl, IClientAware, IPageAware, IThemeAware
 {
     private readonly TkCanvas _cv = new();
     private IMusicClient _client;
@@ -35,6 +35,11 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
     private string _filter = "";
     private int _listScroll, _rowScroll;
     private string _hoverKey;
+    // 曲目表滚动条拖动状态：按下瞬间记下起点，之后按鼠标位移 1:1 相对拖动，
+    // 滑块不会被「吸」到鼠标中心，也不会因为指数逼近在停顿/快速起手时显得卡顿。
+    private bool _barDragging;
+    private int _barDragScroll0;
+    private double _barDragY0;
     private int _lastRowClickSt;
     private string _lastRowClickId;
 
@@ -71,6 +76,9 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
     private const int TableRight = 27, TableBottom = 13;
     private const int ListRowH = 77;
     private const int WheelStep = 23;               // 原版 yscrollincrement = px(18) = 23
+
+    /// <summary>歌单栏宽度：窗口变宽时按设计比例（335/1184）一起变宽，但不小于设计宽度。</summary>
+    private static int PaneWidthFor(int W) => Math.Max(PaneW, (int)Math.Round(PaneW * W / (double)Metrics.DesignW));
 
     private static readonly List<Track> EmptyTracks = new();
     private static readonly HashSet<string> EmptyChecks = new();
@@ -128,6 +136,8 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         if (_client == null && _all.Count == 0) _listHint = "还没登录\n点左下角账号扫码登录";
         _cv.Refresh();
     }
+
+    public void OnThemeChanged() => _cv.Refresh();
 
     // ---------------------------------------------------------------- 数据
     private List<Track> ShownTracks =>
@@ -431,16 +441,40 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         int H = (int)Math.Round(ActualHeight * Metrics.Scale);
         g.Fill(0, 0, W, H, B("#FFFFFF"));
 
+        int paneW = PaneWidthFor(W);
+
         BuildHeader(g, W);
         g.Line(0, 99, W, 1, B("#ECECEC"));
 
         int bodyBottom = H - 77;
-        BuildList(g, bodyBottom);
-        g.Line(PaneW, 100, 1, bodyBottom - 100, B("#ECECEC"));
-        BuildRight(g, W, bodyBottom);
+        BuildList(g, bodyBottom, paneW);
+        g.Line(paneW, 100, 1, bodyBottom - 100, B("#ECECEC"));
+        BuildRight(g, W, bodyBottom, paneW);
 
         g.Line(0, H - 1, W, 1, B("#ECECEC"));
         BuildFooter(g, W, H, H - 77);
+        LayoutEditors(W);
+    }
+
+    /// <summary>浮动输入框的几何跟随自适应布局（歌单栏变宽、右侧内容整体右移时重新贴合）。</summary>
+    private void LayoutEditors(int W)
+    {
+        int paneW = PaneWidthFor(W);
+        int rx = paneW + 34;
+        if (_filterBox != null)
+        {
+            Canvas.SetLeft(_filterBox, Metrics.Dip(48));
+            Canvas.SetTop(_filterBox, Metrics.Dip(168));
+            _filterBox.Width = Metrics.Dip(Math.Max(60, paneW - 81));
+            _filterBox.Height = Metrics.Dip(25);
+        }
+        if (_quickBox != null)
+        {
+            Canvas.SetLeft(_quickBox, Metrics.Dip(rx + 203));
+            Canvas.SetTop(_quickBox, Metrics.Dip(172));
+            _quickBox.Width = Metrics.Dip(182);
+            _quickBox.Height = Metrics.Dip(22);
+        }
     }
 
     private void BuildHeader(TkScene g, int W)
@@ -458,19 +492,19 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
                 h => SetHover("refresh", h), Cursors.Hand);
     }
 
-    private void BuildList(TkScene g, int bottom)
+    private void BuildList(TkScene g, int bottom, int paneW)
     {
         g.Text(38, 132, "歌单", Metrics.MetaB, B("#8C8C8C"));
-        g.Text(PaneW - 20, 132, $"{_shown.Count} 个", Metrics.Meta, B("#BDBDBD"), A.Right);
+        g.Text(paneW - 20, 132, $"{_shown.Count} 个", Metrics.Meta, B("#BDBDBD"), A.Right);
 
         // 搜索歌单：1px 边框 + 内缩 13/10（原版 Field 的 highlightthickness=1）
-        int fx = 35, fy = 158, fw = 280, fh = 45;
+        int fx = 35, fy = 158, fw = Math.Max(120, paneW - 35 - 20), fh = 45;
         bool filterFocused = _filterBox != null && _filterBox.IsFocused;
         TkUi.Box(g, fx, fy, fw, fh, filterFocused ? TkUi.LineFocus : TkUi.Line);
         if (string.IsNullOrEmpty(_filter) && !filterFocused)
             g.Text(fx + 14, fy + fh / 2, "搜索歌单", Metrics.Body, B("#BDBDBD"));
 
-        int lx = 32, ly = 213, lw = 293, lh = bottom - ly;
+        int lx = 32, ly = 213, lw = Math.Max(80, paneW - 42), lh = Math.Max(0, bottom - ly);
         g.Fill(lx, ly, lw, lh, B("#FFFFFF"));
         int rows = _shown.Count;
         for (int i = 0; i < rows; i++)
@@ -484,11 +518,12 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
             var bg = selected ? B("#F0F0F0") : (_hoverKey == hk ? B("#F4F4F4") : B("#FFFFFF"));
             g.Fill(lx, y, lw, ListRowH, bg);
             if (selected) g.Fill(lx, y, 2, ListRowH, B("#111111"));
-            var name = Theme.Clip(pl.Name ?? "", 24);
+            int textMax = Math.Max(40, lw - 40);
+            var name = ClipTo(pl.Name ?? "", primary ? Metrics.BodyB : Metrics.Body, textMax);
             var meta = $"{pl.TrackCount} 首";
             if (!string.IsNullOrEmpty(pl.Creator)) meta += $" · {pl.Creator}";
             if (pl.Special) meta += " · 系统歌单";
-            meta = Theme.Clip(meta, 30);
+            meta = ClipTo(meta, Metrics.Meta, textMax);
             g.Text(lx + 20, y + 24, name, primary ? Metrics.BodyB : Metrics.Body, B("#171717"));
             g.Text(lx + 20, y + 56, meta, Metrics.Meta, B("#BDBDBD"));
             var plRef = pl;
@@ -503,12 +538,12 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         // 喂过分数值），照原样不画；滚轮依旧能滚。
 
         if (!string.IsNullOrEmpty(_listHint))
-            DrawHint(g, _listHint, 168, 100 + (bottom - 100) * 35 / 100, Metrics.Meta, TkUi.Faint);
+            DrawHint(g, _listHint, (paneW + 1) / 2, 100 + (bottom - 100) * 35 / 100, Metrics.Meta, TkUi.Faint);
     }
 
-    private void BuildRight(TkScene g, int W, int bottom)
+    private void BuildRight(TkScene g, int W, int bottom, int paneW)
     {
-        int rx = 369;
+        int rx = paneW + 34;                                  // 右侧内容起点（设计 369）
         var pl = _primary != null ? _all.FirstOrDefault(p => p.Id == _primary) : null;
         g.Text(rx, 136, pl != null ? Theme.Clip(pl.Name, 26) : "未选择歌单", Metrics.H1, B("#171717"));
         if (pl != null && !string.IsNullOrEmpty(_plMeta))
@@ -520,40 +555,41 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         int nCk = CheckedCount();
         bool allChecked = rowCount > 0 && nCk == rowCount;
         bool checkHover = _hoverKey == "checkall";
-        g.Check(387, 175, ToolCheckSz, allChecked, B("#111111"), B("#A6A6A6"));
-        g.Hit(385, 172, 73, 26, ToggleCheckAll, on => SetHover("checkall", on), Cursors.Hand);
-        g.Text(416, ty + 18, "全选", Metrics.Meta, checkHover ? TkUi.Text : B("#8C8C8C"));
+        g.Check(rx + 18, 175, ToolCheckSz, allChecked, B("#111111"), B("#A6A6A6"));
+        g.Hit(rx + 16, 172, 73, 26, ToggleCheckAll, on => SetHover("checkall", on), Cursors.Hand);
+        g.Text(rx + 47, ty + 18, "全选", Metrics.Meta, checkHover ? TkUi.Text : B("#8C8C8C"));
 
-        g.Text(486, ty + 18, "快速选中", Metrics.Meta, B("#8C8C8C"));
+        g.Text(rx + 117, ty + 18, "快速选中", Metrics.Meta, B("#8C8C8C"));
 
-        int qx = 559, qy = ty, qw = 208, qh = 36;
+        int qx = rx + 190, qy = ty, qw = 208, qh = 36;
         bool quickFocused = _quickBox != null && _quickBox.IsFocused;
         var qline = _quickError ? TkUi.Err : (quickFocused ? TkUi.LineFocus : TkUi.Line);
         TkUi.Box(g, qx, qy, qw, qh, qline);
         if (string.IsNullOrEmpty(_quickBox?.Text) && !quickFocused)
             g.Text(qx + 14, qy + qh / 2, "10-20,50-100", Metrics.Meta, B("#BDBDBD"));
 
+        int quickBtnX = rx + 405;
         bool quickHover = _hoverKey == "quick";
-        if (quickHover) g.Fill(774, ty, 58, 37, TkUi.HoverBg);
-        g.Text(774 + 29, ty + 18, "选中", Metrics.Body, quickHover ? TkUi.Text : B("#8C8C8C"), A.Center);
-        g.Hit(774, ty, 58, 37, ApplyQuick, on => SetHover("quick", on), Cursors.Hand);
+        if (quickHover) g.Fill(quickBtnX, ty, 58, 37, TkUi.HoverBg);
+        g.Text(quickBtnX + 29, ty + 18, "选中", Metrics.Body, quickHover ? TkUi.Text : B("#8C8C8C"), A.Center);
+        g.Hit(quickBtnX, ty, 58, 37, ApplyQuick, on => SetHover("quick", on), Cursors.Hand);
 
         bool dotHover = _hoverKey == "dot";
-        g.Ring(838, 174, 20, 20, dotHover ? TkUi.Text : B("#A6A6A6"));
-        g.Text(848, 184, "?", Metrics.MetaB, dotHover ? TkUi.Text : B("#8C8C8C"), A.Center);
-        g.Hit(837, 173, 21, 21, ToggleQuickHelp, on => SetHover("dot", on), Cursors.Hand);
+        g.Ring(rx + 469, 174, 20, 20, dotHover ? TkUi.Text : B("#A6A6A6"));
+        g.Text(rx + 479, 184, "?", Metrics.MetaB, dotHover ? TkUi.Text : B("#8C8C8C"), A.Center);
+        g.Hit(rx + 468, 173, 21, 21, ToggleQuickHelp, on => SetHover("dot", on), Cursors.Hand);
 
         if (!string.IsNullOrEmpty(_quickHint))
-            g.Text(870, ty + 13, _quickHint, Metrics.Meta, B("#8C8C8C"));
+            g.Text(rx + 501, ty + 18, _quickHint, Metrics.Meta, B("#8C8C8C"));
 
         // ---- 表格
-        int tx = 366, tw = W - 366 - TableRight, ty0 = 204;
+        int tx = paneW + 31, tw = W - tx - TableRight, ty0 = 204;
         int tableH = bottom - TableBottom - ty0;
         var cols = Columns(tw - 16);
         DrawHead(g, tx, ty0, tw, cols);
         g.Line(tx, ty0 + HeadH, tw, 1, B("#ECECEC"));
 
-        int rowsY = ty0 + HeadH + 1, rowsH = tableH - HeadH - 1;
+        int rowsY = ty0 + HeadH + 1, rowsH = Math.Max(0, tableH - HeadH - 1);
         int cw = tw - 16;
         var tracks = ShownTracks;
         var checks = ShownChecks;
@@ -602,14 +638,42 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
             DrawHint(g, _trackHint, 762, 485, Metrics.Meta, TkUi.Faint);
 
         int total = tracks.Count * RowH;
-        if (total > rowsH && tracks.Count > 0)
+        _rowScroll = Math.Clamp(_rowScroll, 0, Math.Max(0, total - rowsH));
+        if (rowsH > 0 && total > rowsH && tracks.Count > 0)
         {
             // 实测：12px 宽、从 y=246 到 870，滑块最短 39（ttk clam 的最小长度）
             int barX = tx + tw - 13, barY = rowsY + 1, barH = rowsH - 2;
-            int thumbH = Math.Max(39, barH * barH / total);
-            int thumbY = barY + (int)((barH - thumbH) * (_rowScroll / (double)Math.Max(1, total - barH)));
-            g.Fill(barX, barY, 12, barH, B("#F7F7F7"));
-            g.Fill(barX, thumbY, 12, thumbH, B("#D2D2D2"));
+            int maxScroll = total - rowsH;                       // _rowScroll ∈ [0, maxScroll]
+            int thumbH = Math.Max(39, (int)((long)barH * rowsH / total));
+            int trackH = barH - thumbH;                          // 滑块可移动的行程
+            int thumbY = barY + (int)(trackH * (_rowScroll / (double)maxScroll));
+
+            // 悬停时轨道与滑块一起加粗 2px（向左扩、保持贴右边缘），颜色也各深一档，更有质感。
+            bool barHover = _hoverKey == "vbar";
+            int bw = barHover ? 14 : 12;
+            int bx = barX - (bw - 12);
+            g.Fill(bx, barY, bw, barH, B(barHover ? "#ECECEC" : "#F7F7F7"));
+            g.Fill(bx, thumbY, bw, thumbH, B(barHover ? "#B8B8B8" : "#D2D2D2"));
+
+            // 按住拖动：按下时记下起点并按鼠标位移 1:1 相对拖动；按在滑轨空白处则先让滑块中心跳到鼠标位置。
+            g.Hit(bx - 2, barY, bw + 4, barH, null,
+                on => SetHover("vbar", on), null, (mx, my) =>
+            {
+                if (!_barDragging)
+                {
+                    _barDragging = true;
+                    _barDragY0 = my;
+                    bool onThumb = my >= thumbY && my < thumbY + thumbH;
+                    // 按在滑块上：从当前位置起跟手；按在空白轨道：先把滑块中心对齐到鼠标位置。
+                    _barDragScroll0 = onThumb
+                        ? _rowScroll
+                        : (int)Math.Round(Math.Clamp((my - thumbH / 2.0) * maxScroll / Math.Max(1, trackH), 0, maxScroll));
+                }
+                double moved = (my - _barDragY0) * maxScroll / Math.Max(1, trackH);
+                _rowScroll = (int)Math.Round(Math.Clamp(_barDragScroll0 + moved, 0, maxScroll));
+                _cv.Refresh();
+            },
+                () => _barDragging = false);
         }
     }
 
@@ -657,9 +721,9 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         bool expOn = CanExport() && !_exportBusy;
         bool expHover = expOn && _hoverKey == "export";
         g.Fill(ex, top + 15, ew, eh,
-            expOn ? (expHover ? B("#000000") : B("#111111")) : B("#ECECEC"));
+            expOn ? (expHover ? Theme.PrimaryHoverBg : Theme.PrimaryBg) : B("#ECECEC"));
         g.Text(ex + ew / 2, top + 15 + eh / 2, "导出歌单", Metrics.Body,
-            expOn ? Brushes.White : TkUi.Muted, A.Center);
+            expOn ? Theme.PrimaryFg : TkUi.Muted, A.Center);
         if (expOn)
             g.Hit(ex, top + 15, ew, eh, ToggleExport, on => SetHover("export", on), Cursors.Hand);
 
@@ -767,11 +831,13 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         // units：滚轮向上为负（原版 yview_scroll(-3)），正值向下滚
         var p = Mouse.GetPosition(_cv);
         double x = p.X * Metrics.Scale, y = p.Y * Metrics.Scale;
+        int W = (int)Math.Round(ActualWidth * Metrics.Scale);
         int H = (int)Math.Round(ActualHeight * Metrics.Scale);
         int bottom = H - 77;
+        int paneW = PaneWidthFor(W);
 
-        // 歌单列表（原版 Scroll 的 canvas：x 32..325, y 213..884）
-        if (x >= 32 && x <= 325 && y >= 213 && y <= bottom)
+        // 歌单列表（原版 Scroll 的 canvas：x 32..325, y 213..884；宽度随歌单栏一起变）
+        if (x >= 32 && x <= paneW - 10 && y >= 213 && y <= bottom)
         {
             int total = _shown.Count * ListRowH;
             int view = Math.Max(0, bottom - 213);
@@ -780,7 +846,7 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
             return;
         }
         // 曲目表体（原版 CheckList 的 canvas）
-        int tx = 366, tw = (int)Math.Round(ActualWidth * Metrics.Scale) - 366 - TableRight;
+        int tx = paneW + 31, tw = W - tx - TableRight;
         int rowsY = 204 + HeadH + 1;
         int rowsH = (bottom - TableBottom - 204) - HeadH - 1;
         if (x >= tx && x <= tx + tw - 16 && y >= rowsY && y <= rowsY + rowsH)
@@ -988,7 +1054,9 @@ public sealed class ExportView : UserControl, IClientAware, IPageAware
         foot.Margin = new Thickness(0, 9, 0, 0);
         box.Children.Add(foot);
 
-        _helpPop = App.Current.Window.ShowPopover(this, new Rect(837, 173, 21, 21), box, 330, true,
+        int W = (int)Math.Round(ActualWidth * Metrics.Scale);
+        int rx = PaneWidthFor(W) + 34;
+        _helpPop = App.Current.Window.ShowPopover(this, new Rect(rx + 468, 173, 21, 21), box, 330, true,
             new Thickness(16, 14, 16, 14), () => { _helpPop = null; });
     }
 

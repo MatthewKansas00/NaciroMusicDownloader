@@ -174,6 +174,7 @@ public sealed class NetEaseClient : IMusicClient
             ["code"] = Jsonx.Int(node, "code"),
             ["user_id"] = uid > 0 ? uid.ToString() : "",
             ["nick"] = profile != null ? Jsonx.Str(profile, "nickname") : "",
+            ["avatar"] = profile != null ? Jsonx.Str(profile, "avatarUrl") : "",
             ["vip_type"] = profile != null ? Jsonx.Int(profile, "vipType") : 0
         };
     }
@@ -186,6 +187,7 @@ public sealed class NetEaseClient : IMusicClient
             return new JsonObject
             {
                 ["nick"] = Jsonx.Str(info, "nick"),
+                ["avatar"] = Jsonx.Str(info, "avatar"),
                 ["user_id"] = Jsonx.Str(info, "user_id"),
                 ["vip_type"] = Jsonx.Int(info, "vip_type")
             };
@@ -247,7 +249,7 @@ public sealed class NetEaseClient : IMusicClient
         return result;
     }
 
-    private string TrackKey(Playlist pl) => $"netease:tracks:{Uin}:{pl.Id}:v1";
+    private string TrackKey(Playlist pl) => $"netease:tracks:{Uin}:{pl.Id}:v2";
 
     private List<Track> CachedTracks(Playlist pl)
     {
@@ -293,8 +295,10 @@ public sealed class NetEaseClient : IMusicClient
         var missing = allIds.Where(id => !have.Contains(id)).ToList();
         if (missing.Count > 0)
         {
-            // 歌单曲目超过 1000 首时，v6 只回前 1000 个 tracks；剩下的按 trackIds 用 song/detail 分批补齐
-            foreach (var chunk in Chunks(missing, 500))
+            // 歌单曲目超过 1000 首时，v6 只回前 1000 个 tracks；剩下的按 trackIds 用 song/detail 分批补齐。
+            // song/detail 单次请求的 id 数量有硬上限（约 200，实测 300 起开始截断、500 只回前 201），
+            // 必须按 200 一档切分，否则会静默丢歌（1419 首的歌单只能补出 201，列表停在 1201）。
+            foreach (var chunk in Chunks(missing, 200))
             {
                 try
                 {

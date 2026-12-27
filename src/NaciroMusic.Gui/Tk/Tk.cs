@@ -105,6 +105,8 @@ public sealed class Fnt
 public static class Metrics
 {
     public const double Scale = 1.25;            // device px per DIP (125% DPI)
+    public const int DesignW = 1184;             // 设计基准的页面区宽度（1450 - 侧栏 266）
+    public const int DesignH = 962;              // 设计基准的客户区高度
 
     public static int Px(double design) => (int)Math.Round(design * Scale, MidpointRounding.AwayFromZero);
     public static double Dip(int devicePx) => devicePx / Scale;
@@ -126,13 +128,17 @@ public sealed class Hit
     public Action Click;
     public Action<bool> Hover;
     public Cursor Cursor;
+    /// <summary>按住拖动回调：参数是鼠标当前的设备像素坐标（x, y）。非空时按下会进入拖动而非触发 Click。</summary>
+    public Action<double, double> Drag;
+    /// <summary>拖动结束（松开鼠标或失去捕获）时回调，用于清掉拖动起始状态。</summary>
+    public Action DragEnd;
     public bool Inside(double x, double y) => x >= X && x < X + W && y >= Y && y < Y + H;
 }
 
 /// <summary>一帧的绘制指令 + 命中区。页面每次重画都重新生成，坐标一律用设备像素。</summary>
 public sealed class TkScene
 {
-    public enum K { Fill, Text, Oval, Ring, Check, Line }
+    public enum K { Fill, Text, Oval, Ring, Check, Line, Image, Tri }
 
     public struct Op
     {
@@ -144,6 +150,7 @@ public sealed class TkScene
         public A Anchor;
         public double Thick;
         public bool Flag;
+        public ImageSource Img;
     }
 
     private readonly List<Op> _ops = new();
@@ -166,7 +173,7 @@ public sealed class TkScene
             _hits.Add(new Hit
             {
                 X = hit.X + dx, Y = hit.Y + dy, W = hit.W, H = hit.H,
-                Click = hit.Click, Hover = hit.Hover, Cursor = hit.Cursor
+                Click = hit.Click, Hover = hit.Hover, Cursor = hit.Cursor, Drag = hit.Drag, DragEnd = hit.DragEnd
             });
     }
 
@@ -190,8 +197,22 @@ public sealed class TkScene
     public void Oval(int x, int y, int w, int h, Brush fill)
         => _ops.Add(new Op { Kind = K.Oval, X = x, Y = y, W = w, H = h, B = fill });
 
+    /// <summary>画一张图（头像等）。圆形裁剪由调用方保证 w==h 且配合 Clip。</summary>
+    public void Image(int x, int y, int w, int h, ImageSource img)
+    {
+        if (img == null || w <= 0 || h <= 0) return;
+        _ops.Add(new Op { Kind = K.Image, X = x, Y = y, W = w, H = h, Img = img });
+    }
+
     public void Ring(int x, int y, int w, int h, Brush ring, double thick = 1)
         => _ops.Add(new Op { Kind = K.Ring, X = x, Y = y, W = w, H = h, B = ring, Thick = thick });
+
+    /// <summary>实心三角形（尖朝右），用于「开始/继续」图标。</summary>
+    public void Tri(int x, int y, int w, int h, Brush b)
+    {
+        if (w <= 0 || h <= 0) return;
+        _ops.Add(new Op { Kind = K.Tri, X = x, Y = y, W = w, H = h, B = b });
+    }
 
     /// <summary>原版 theme.paint_check：未选是 1px 方框，选中是实心方块 + 白色圆头折线。</summary>
     public void Check(int x, int y, int size, bool on, Brush ink, Brush box)
@@ -199,14 +220,15 @@ public sealed class TkScene
         _ops.Add(new Op
         {
             Kind = K.Check, X = x, Y = y, W = size, H = size,
-            B = on ? ink : Brushes.Transparent, B2 = on ? Brushes.White : box, Flag = on
+            // 对勾颜色跟实心块反色：浅色下块是黑、对勾白；深色下块翻浅灰、对勾黑。
+            B = on ? ink : Brushes.Transparent, B2 = on ? Theme.PrimaryFg : box, Flag = on
         });
     }
 
     public void Hit(int x, int y, int w, int h, Action click = null, Action<bool> hover = null,
-        Cursor cursor = null)
+        Cursor cursor = null, Action<double, double> drag = null, Action dragEnd = null)
     {
-        _hits.Add(new Hit { X = x, Y = y, W = w, H = h, Click = click, Hover = hover, Cursor = cursor });
+        _hits.Add(new Hit { X = x, Y = y, W = w, H = h, Click = click, Hover = hover, Cursor = cursor, Drag = drag, DragEnd = dragEnd });
     }
 
     public Hit At(double x, double y)
@@ -305,6 +327,29 @@ public sealed class TkScene
                     }
                     break;
                 }
+                case K.Image:
+                {
+                    // 圆形裁剪头像：推 Clip 画到圆角为一半的矩形，画完还原。
+                    double x = Metrics.Dip(op.X), y = Metrics.Dip(op.Y);
+                    double w = Metrics.Dip(op.W), h = Metrics.Dip(op.H);
+                    dc.PushClip(new EllipseGeometry(new Point(x + w / 2, y + h / 2), w / 2, h / 2));
+                    dc.DrawImage(op.Img, new Rect(x, y, w, h));
+                    dc.Pop();
+                    break;
+                }
+                case K.Tri:
+                {
+                    var geo = new StreamGeometry();
+                    using (var ctx = geo.Open())
+                    {
+                        ctx.BeginFigure(new Point(Metrics.Dip(op.X), Metrics.Dip(op.Y)), true, true);
+                        ctx.LineTo(new Point(Metrics.Dip(op.X + op.W), Metrics.Dip(op.Y + op.H / 2.0)), true, true);
+                        ctx.LineTo(new Point(Metrics.Dip(op.X), Metrics.Dip(op.Y + op.H)), true, true);
+                    }
+                    geo.Freeze();
+                    dc.DrawGeometry(op.B, null, geo);
+                    break;
+                }
             }
         }
     }
@@ -315,6 +360,7 @@ public sealed class TkCanvas : Canvas
 {
     private readonly TkScene _scene = new();
     private Hit _hover;
+    private Hit _drag;                 // 正在拖动中的命中区（其 Drag 回调非空）
     public Action<TkScene> Build;
     public Action<int> Wheel;                 // 参数是行数（正数向下）
     public Action<double, double> DoubleClick; // 设备像素坐标（原版用 <Double-Button-1> 入队）
@@ -334,6 +380,7 @@ public sealed class TkCanvas : Canvas
     {
         _scene.Clear();
         Build?.Invoke(_scene);
+        Background = Theme.Bg;   // 跟随主题，画布底色兜底也切到当前主题
         InvalidateVisual();
         var dump = Environment.GetEnvironmentVariable("QQM_DUMP_SCENE");
         if (!string.IsNullOrEmpty(dump))
@@ -357,6 +404,12 @@ public sealed class TkCanvas : Canvas
     protected override void OnMouseMove(MouseEventArgs e)
     {
         var p = Pos(e);
+        if (_drag != null)
+        {
+            _drag.Drag?.Invoke(p.X, p.Y);
+            base.OnMouseMove(e);
+            return;
+        }
         var hit = _scene.At(p.X, p.Y);
         if (!ReferenceEquals(hit, _hover))
         {
@@ -387,9 +440,43 @@ public sealed class TkCanvas : Canvas
         }
         else
         {
-            _scene.At(p.X, p.Y)?.Click?.Invoke();
+            var hit = _scene.At(p.X, p.Y);
+            if (hit?.Drag != null)
+            {
+                // 带拖动回调的命中区（滚动条等）：进入拖动，捕获鼠标直到松开。
+                _drag = hit;
+                CaptureMouse();
+                hit.Drag(p.X, p.Y);
+            }
+            else
+            {
+                hit?.Click?.Invoke();
+            }
         }
         base.OnMouseLeftButtonDown(e);
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        if (_drag != null)
+        {
+            var d = _drag;
+            _drag = null;
+            d.DragEnd?.Invoke();
+            if (IsMouseCaptured) ReleaseMouseCapture();
+        }
+        base.OnMouseLeftButtonUp(e);
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        if (_drag != null)
+        {
+            var d = _drag;
+            _drag = null;
+            d.DragEnd?.Invoke();
+        }
+        base.OnLostMouseCapture(e);
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)

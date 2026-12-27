@@ -173,8 +173,8 @@ public sealed class FlatButton : Border
         switch (_kind)
         {
             case BtnKind.Primary:
-                bg = _enabled ? (_hover ? Theme.Brush("#000000") : Theme.Ink) : Theme.Brush("#ECECEC");
-                fg = _enabled ? Brushes.White : Theme.Muted;
+                bg = _enabled ? (_hover ? Theme.PrimaryHoverBg : Theme.PrimaryBg) : Theme.Brush("#ECECEC");
+                fg = _enabled ? Theme.PrimaryFg : Theme.Muted;
                 break;
             case BtnKind.Ghost:
                 bg = _enabled && _hover ? Theme.Hover : Theme.Bg;

@@ -43,6 +43,7 @@ public sealed class MainWindow : Window, IAppHost
         _side.AccountClick += () => App.Current.AccountClick(_side);
         _side.PlatformClick += () => App.Current.TogglePlatform();
         _side.AboutClick += ShowAbout;
+        _side.SettingsClick += ShowSettings;
 
         var root = _root;
         // 侧栏 265 设备像素 + 1px 分隔线 = 266px = 212.8 DIP；
@@ -85,7 +86,9 @@ public sealed class MainWindow : Window, IAppHost
             if (_accountMenu.Visibility != Visibility.Visible) return;
             if (e.OriginalSource is DependencyObject node && Inside(node, _accountMenu)) return;
             var p = e.GetPosition(_side);
-            if (p.X >= 0 && p.Y >= 0 && p.X * 1.25 < 266 && p.Y * 1.25 > 866) return;
+            // 账号区贴底（侧栏高度 - 96 设备像素），点这里不关菜单交给侧栏自己处理
+            double accTop = _side.ActualHeight - 96 / 1.25;
+            if (p.X >= 0 && p.Y >= accTop && p.X * 1.25 < 266) return;
             CloseAccountMenu();
         };
         PreviewKeyDown += (_, e) =>
@@ -127,6 +130,25 @@ public sealed class MainWindow : Window, IAppHost
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
 
+    // 深色标题栏：Win10 1903+ / Win11 通过 DWMWA_USE_IMMERSIVE_DARK_MODE 让系统自绘标题栏跟随深色。
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+    /// <summary>按当前主题设置系统标题栏的深/浅色（旧系统不支持时静默忽略）。</summary>
+    private void ApplyTitleBarTheme()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            int dark = Theme.IsDark ? 1 : 0;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
     private void ForceClientSize()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
@@ -145,7 +167,7 @@ public sealed class MainWindow : Window, IAppHost
 
     private void BuildToast(Grid main)
     {
-        _toast.Background = Theme.Ink;
+        _toast.Background = Theme.ToastBg;
         _toast.CornerRadius = new CornerRadius(2);
         _toast.Padding = new Thickness(15, 9, 15, 9);
         _toast.HorizontalAlignment = HorizontalAlignment.Center;
@@ -181,7 +203,7 @@ public sealed class MainWindow : Window, IAppHost
     public void ShowToast(string text, string kind)
     {
         bool wasVisible = _toast.Visibility == Visibility.Visible;
-        var brush = kind switch { "ok" => Theme.Ok, "err" => Theme.Err, "warn" => Theme.Warn, _ => Theme.Ink };
+        var brush = kind switch { "ok" => Theme.Ok, "err" => Theme.Err, "warn" => Theme.Warn, _ => Theme.ToastBg };
         _toast.Background = brush;
         _toastText.Text = Theme.Clip(text ?? "", 70);
         _toast.Visibility = Visibility.Visible;
@@ -197,9 +219,27 @@ public sealed class MainWindow : Window, IAppHost
 
     public void SetPlatform(string platform) => _side.SetPlatform(platform);
 
+    /// <summary>主题切换后刷新全界面：窗口底色、标题栏、侧栏、三个页面自绘区、账号浮层。</summary>
+    public void ApplyTheme()
+    {
+        Background = Theme.Bg;
+        ApplyTitleBarTheme();
+        (_side as IThemeAware)?.OnThemeChanged();
+        foreach (var page in _pages.Values.OfType<IThemeAware>())
+            page.OnThemeChanged();
+        // 账号浮层是构造时固化的底色，主题变了要重取；打开时才可见，Show 里会再取一次，
+        // 这里兜底刷新一下它本身的外框色。
+        _accountMenu.RefreshTheme();
+    }
+
     private void ShowAbout()
     {
         new AboutDialog(this) { Owner = this }.ShowDialog();
+    }
+
+    private void ShowSettings()
+    {
+        new SettingsDialog(this) { Owner = this }.ShowDialog();
     }
 
     // ------------------------------------------------------------ 账号切换浮层
@@ -262,3 +302,4 @@ public sealed class MainWindow : Window, IAppHost
 
 public interface IClientAware { void OnClient(IMusicClient client); }
 public interface IPageAware { void OnShow(); }
+public interface IThemeAware { void OnThemeChanged(); }

@@ -421,7 +421,14 @@ public sealed class QQMusicClient : IMusicClient
                 new Dictionary<string, object> { ["uin"] = Uin });
             var data = node["data"] as JsonObject ?? new JsonObject();
             var info = data["info"] as JsonObject ?? new JsonObject();
-            return new JsonObject { ["nick"] = Jsonx.Str(info, "nick"), ["err"] = Jsonx.Str(data, "errMsg") };
+            // 头像字段是 logo（实测 GetLoginUserInfo 返回 info.logo），保留若干历史别名兜底。
+            var avatar = Jsonx.Str(info, "logo", "headurl", "head_img", "headimg", "headUrl", "avatar", "head");
+            return new JsonObject
+            {
+                ["nick"] = Jsonx.Str(info, "nick"),
+                ["avatar"] = avatar,
+                ["err"] = Jsonx.Str(data, "errMsg")
+            };
         }
         catch (ApiError) { return new JsonObject(); }
         catch (NetworkError) { return new JsonObject(); }

@@ -13,9 +13,10 @@ namespace NaciroMusic.Gui;
 
 /// <summary>
 /// 「下载队列」页，按原版 queue_page.py 手绘。
-/// 一行一首歌：标题 + 右侧状态 + 一条 4px（px(3)）进度线，鼠标移上去右端出现 ×。
+/// 一行一首歌：暂停/开始按钮 + 标题 + 右侧状态 + 一条 4px（px(3)）进度线；
+/// 按钮列顶端另有「暂停全部 / 开始全部」的同款按钮。
 /// </summary>
-public sealed class QueueView : UserControl, IClientAware, IPageAware
+public sealed class QueueView : UserControl, IClientAware, IPageAware, IThemeAware
 {
     private readonly TkCanvas _cv = new();
     private readonly HashSet<int> _autoScroll = new();
@@ -26,18 +27,22 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
     private string _dirText = "";
 
     // ---- 头部：标题/目录行/hline 与「搜索歌曲」页同名同位
-    private const int HLineY = 125;
-    private const int DirX = 958, DirY = 45, DirW = 88, DirH = 47;      // 更改…
-    private const int OpenX = 1051, OpenY = 47, OpenW = 98, OpenH = 43;  // 打开目录
+    private const int HLineY = 125, PageRight = 35;
+    private const int DirW = 88, DirH = 47, DirGap = 5;                 // 更改…（贴「打开目录」左侧）
+    private const int OpenW = 98, OpenH = 43;
     // ---- 统计条
-    private const int StatsX = 38, StatsY = 160;
-    private const int CleanRight = 1137, CleanY = 160;                   // 清理已完成（纯文字，右对齐）
+    private const int StatsX = 64, StatsY = 160, CleanGap = 47;          // 清理已完成（纯文字，右对齐）
     // ---- 列表
-    private const int ListX = 0, ListY = 185, ListW = 1174, ListH = 765;
+    private const int ListX = 0, ListY = 185, ListBottom = 12;
     private const int RowPadL = 35, RowPadR = 30;                        // px(28) / px(24)
+    private const int ToggleCx = RowPadL + 7;                            // 暂停/开始按钮的中心 x（行与列头共用）
+    private const int TitleX = RowPadL + 26;                             // 歌名左缘（让出按钮列）
+    private const int ToggleHit = 32;                                    // 按钮点击热区（够大才好点）
     private const int RowH = 47;                                         // 11 + 23 + 9 + 4
     private const int BarH = 4, BarOffY = 43;
     private const int ScrollStep = 23;                                    // px(18)：原版 yscrollincrement=px(18)，每格滚 3 个单位
+
+    private static int ViewHFor(int H) => Math.Max(0, H - ListY - ListBottom);
 
     public QueueView()
     {
@@ -66,6 +71,8 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
         _cv.Refresh();
     }
 
+    public void OnThemeChanged() => _cv.Refresh();
+
     private void Subscribe()
     {
         if (_subscribed) return;
@@ -75,7 +82,8 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
             if (!IsLoaded) return;
             // 原版新任务入队时会把列表滚到底（看最新一行）
             int n = App.Current.Download.Tasks.Count;
-            if (n > _lastCount) _scroll = Math.Max(0, n * RowH - ListH);
+            int viewH = ViewHFor((int)Math.Round(ActualHeight * Metrics.Scale));
+            if (n > _lastCount) _scroll = Math.Max(0, n * RowH - viewH);
             _lastCount = n;
             _cv.Refresh();
         };
@@ -92,22 +100,25 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
     {
         int W = (int)Math.Round(ActualWidth * Metrics.Scale);
         int H = (int)Math.Round(ActualHeight * Metrics.Scale);
-        g.Fill(0, 0, W, H, Brushes.White);
+        g.Fill(0, 0, W, H, Theme.Bg);
 
         g.Text(38, 50, "下载队列", Metrics.Title, TkUi.Text);
         g.Text(38, 92, $"下载到  {App.Current.Download.DirText()}", Metrics.Meta, TkUi.Muted);
         g.Line(0, HLineY, W, 1, Theme.Border);
 
-        TkUi.Btn(g, BtnKind.Ghost, DirX, DirY, DirW, DirH, "更改…", 68, true, false,
+        // 头部右侧按钮跟随窗口右缘：打开目录贴右（W-35），更改…在它左边留 5px
+        int openX = W - PageRight - OpenW;
+        int dirX = openX - DirGap - DirW;
+        TkUi.Btn(g, BtnKind.Ghost, dirX, 45, DirW, DirH, "更改…", 68, true, false,
             Metrics.Body, ChooseDir);
-        TkUi.Btn(g, BtnKind.Ghost, OpenX, OpenY, OpenW, OpenH, "打开目录", 68, true, false,
+        TkUi.Btn(g, BtnKind.Ghost, openX, 47, OpenW, OpenH, "打开目录", 68, true, false,
             Metrics.Body, OpenDir);
 
         var tasks = App.Current.Download.Tasks;
         if (tasks.Count != _lastCount) { _lastCount = tasks.Count; }
 
-        BuildStats(g, tasks);
-        BuildList(g, tasks);
+        BuildStats(g, W, tasks);
+        BuildList(g, W, ViewHFor(H), tasks);
 
         if (tasks.Count == 0)
         {
@@ -117,7 +128,7 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
         }
     }
 
-    private void BuildStats(TkScene g, List<DownloadTask> tasks)
+    private void BuildStats(TkScene g, int W, List<DownloadTask> tasks)
     {
         string text = "";
         bool canClean = false;
@@ -135,23 +146,39 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
         }
         if (!string.IsNullOrEmpty(text)) g.Text(StatsX, StatsY, text, Metrics.Meta, TkUi.Faint);
 
-        // 纯文字按钮：draw 出文字宽度，悬停时连底色一起换
+        // 按钮列顶端：暂停全部 / 开始全部（与行内按钮同款、同 x 对齐）
+        bool anyActive = tasks.Any(t => !t.State.Terminal() && t.State != TaskState.PAUSED);
+        bool anyPaused = tasks.Any(t => t.State == TaskState.PAUSED);
+        if (anyActive || anyPaused)
+        {
+            bool allHover = _hover == "__allbtn";
+            if (allHover) g.Fill(ToggleCx - 13, StatsY - 13, 26, 26, TkUi.HoverBg);
+            DrawToggleIcon(g, ToggleCx, StatsY, anyActive, allHover ? TkUi.Text : TkUi.Muted);
+            g.Hit(ToggleCx - ToggleHit / 2, StatsY - ToggleHit / 2, ToggleHit, ToggleHit, () =>
+            {
+                if (anyActive) App.Current.Download.PauseAll();
+                else App.Current.Download.ResumeAll();
+                _cv.Refresh();
+            }, on => { _hover = on ? "__allbtn" : null; _cv.Refresh(); }, Cursors.Hand);
+        }
+
+        // 纯文字按钮：draw 出文字宽度，悬停时连底色一起换；贴窗口右缘
         var fnt = Metrics.Body;
         int tw = fnt.Measure("清理已完成");
-        int bx = CleanRight - tw - 10, bw = tw + 20, bh = 31, by = CleanY - 12;
+        int cleanRight = W - CleanGap, cleanY = StatsY;
+        int bx = cleanRight - tw - 10, bw = tw + 20, bh = 31, by = cleanY - 12;
         bool hover = _hover == "__clean";
         if (canClean && hover) g.Fill(bx, by, bw, bh, TkUi.HoverBg);
-        g.Text(CleanRight, CleanY, "清理已完成", fnt, hover ? TkUi.Text : (canClean ? TkUi.Muted : TkUi.Faint),
+        g.Text(cleanRight, cleanY, "清理已完成", fnt, hover ? TkUi.Text : (canClean ? TkUi.Muted : TkUi.Faint),
             A.Right);
         if (canClean)
             g.Hit(bx, by, bw, bh, CleanFinished, on => { _hover = on ? "__clean" : null; _cv.Refresh(); },
                 Cursors.Hand);
     }
 
-    private void BuildList(TkScene g, List<DownloadTask> tasks)
+    private void BuildList(TkScene g, int W, int viewH, List<DownloadTask> tasks)
     {
-        g.Fill(ListX, ListY, ListW, ListH, Brushes.White);
-        int viewH = ListH;
+        g.Fill(ListX, ListY, W, viewH, Theme.Bg);
         int total = tasks.Count * RowH;
         if (total > viewH) _scroll = Math.Clamp(_scroll, 0, total - viewH);
 
@@ -160,36 +187,69 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
             var task = tasks[i];
             int y = ListY + i * RowH - _scroll;
             if (y + RowH < ListY || y > ListY + viewH) continue;
-            DrawRow(g, task, y);
+            DrawRow(g, W, task, y);
         }
     }
 
-    private void DrawRow(TkScene g, DownloadTask task, int y)
+    private void DrawRow(TkScene g, int listW, DownloadTask task, int y)
     {
         string key = Key(task);
-        bool hover = key == _hover;
         var (text, color) = Status(task);
 
-        int titleX = RowPadL;
-        int stateRight = ListW - RowPadR;
+        int titleX = TitleX;
+        int stateRight = listW - RowPadR;
         int stateLeft = stateRight - Metrics.Meta.Measure(text);
 
-        // 悬停时右侧出现 ×：原版是后 pack 的 side=right，所以排在后边状态文字的左边
-        if (hover)
+        // 行首：暂停（双竖线）/ 开始（三角形）按钮。终态行没有可暂停/开始的东西，不画按钮。
+        bool toggleable = task.State is TaskState.PENDING or TaskState.RESOLVING
+            or TaskState.QUEUED or TaskState.DOWNLOADING or TaskState.PAUSED;
+        if (toggleable)
         {
-            var xf = Metrics.Body;
-            int xw = xf.Measure("×");
-            int xr = stateLeft - 8;                       // padx=(px(8), px(6))
-            g.Text(xr, y + 22, "×", xf, TkUi.Faint, A.Right);
-            g.Hit(xr - xw - 10, y + 11, xw + 18, 23, () => DropTask(task), null, Cursors.Hand);
+            bool paused = task.State == TaskState.PAUSED;
+            bool hov = _hover == ToggleKey(key);
+            int cy = y + 22;
+            if (hov) g.Fill(ToggleCx - 13, cy - 13, 26, 26, TkUi.HoverBg);
+            DrawToggleIcon(g, ToggleCx, cy, !paused, hov ? TkUi.Text : TkUi.Muted);
+            var target = task;
+            g.Hit(ToggleCx - ToggleHit / 2, cy - ToggleHit / 2, ToggleHit, ToggleHit,
+                () => ToggleTask(target),
+                on => { _hover = on ? ToggleKey(key) : null; _cv.Refresh(); },
+                Cursors.Hand);
         }
 
-        g.Text(titleX, y + 22, Theme.Clip(task.Song.Title, 46), Metrics.Body, TkUi.Text);
+        int titleMax = Math.Max(80, stateLeft - 12 - titleX);
+        g.Text(titleX, y + 22, ClipPixels(task.Song.Title, Metrics.Body, titleMax), Metrics.Body, TkUi.Text);
         g.Text(stateRight, y + 20, text, Metrics.Meta, color, A.Right);
-        g.Fill(RowPadL, y + BarOffY, (int)((ListW - RowPadL - RowPadR) * Frac(task)), BarH, color);
+        g.Fill(RowPadL, y + BarOffY, (int)((listW - RowPadL - RowPadR) * Frac(task)), BarH, color);
+    }
 
-        g.Hit(ListX, y, ListW, RowH, null,
-            on => { _hover = on ? key : null; _cv.Refresh(); }, null);
+    private static string ToggleKey(string rowKey) => "tog:" + rowKey;
+
+    /// <summary>暂停图标 = 双竖线；开始图标 = 朝右实心三角形。</summary>
+    private static void DrawToggleIcon(TkScene g, int cx, int cy, bool showPause, Brush ink)
+    {
+        if (showPause)
+        {
+            g.Fill(cx - 7, cy - 7, 4, 14, ink);
+            g.Fill(cx + 3, cy - 7, 4, 14, ink);
+        }
+        else
+        {
+            g.Tri(cx - 5, cy - 7, 11, 14, ink);
+        }
+    }
+
+    private static string ClipPixels(string text, Fnt font, int maxw)
+    {
+        if (string.IsNullOrEmpty(text) || font.Measure(text) <= maxw) return text ?? "";
+        int lo = 0, hi = text.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if (font.Measure(text[..mid] + "…") <= maxw) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo > 0 ? text[..lo].TrimEnd() + "…" : "";
     }
 
     /// <summary>引擎的报错是给人看的长句，一行放不下，这里换成等价短句。</summary>
@@ -211,10 +271,11 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
     private static readonly Dictionary<TaskState, string> StateText = new()
     {
         [TaskState.PENDING] = "排队中",
-        [TaskState.RESOLVING] = "取地址",
+        [TaskState.RESOLVING] = "正在获取音源",
         [TaskState.QUEUED] = "待下载",
         [TaskState.DOWNLOADING] = "下载中",
-        [TaskState.TAGGING] = "写标签",
+        [TaskState.TAGGING] = "正在写入信息",
+        [TaskState.PAUSED] = "已暂停",
         [TaskState.DONE] = "完成",
         [TaskState.FAILED] = "失败",
         [TaskState.SKIPPED] = "已存在",
@@ -228,6 +289,7 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
         {
             TaskState.DONE => TkUi.Ok,
             TaskState.FAILED => TkUi.Err,
+            TaskState.PAUSED => TkUi.Muted,
             TaskState.CANCELLED or TaskState.SKIPPED => TkUi.Faint,
             _ => TkUi.Ink
         };
@@ -270,7 +332,8 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
     private void OnWheel(int units)
     {
         int total = App.Current.Download.Tasks.Count * RowH;
-        _scroll = Math.Clamp(_scroll + units * ScrollStep, 0, Math.Max(0, total - ListH));
+        int H = (int)Math.Round(ActualHeight * Metrics.Scale);
+        _scroll = Math.Clamp(_scroll + units * ScrollStep, 0, Math.Max(0, total - ViewHFor(H)));
         _cv.Refresh();
     }
 
@@ -291,19 +354,11 @@ public sealed class QueueView : UserControl, IClientAware, IPageAware
         _cv.Refresh();
     }
 
-    /// <summary>× ：没下完就取消，下完了就从列表里移除。</summary>
-    private void DropTask(DownloadTask task)
+    /// <summary>行首按钮：已暂停就恢复（重新取地址 + 从 .part 续传），否则暂停当前任务。</summary>
+    private void ToggleTask(DownloadTask task)
     {
-        if (task.State.Terminal())
-        {
-            App.Current.Download.Forget(task);
-            _hover = null;
-            _cv.Refresh();
-        }
-        else
-        {
-            App.Current.Download.Cancel(task);
-            App.Current.Toast("已取消", "warn");
-        }
+        if (task.State == TaskState.PAUSED) App.Current.Download.Resume(task);
+        else App.Current.Download.Pause(task);
+        _cv.Refresh();
     }
 }

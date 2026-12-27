@@ -98,6 +98,10 @@ public sealed class DownloadCenter
     public void Cancel(DownloadTask task) => Engine?.Cancel(task);
     public void Forget(DownloadTask task) => Engine?.Remove(task);
     public void CleanFinished() => Engine?.RemoveFinished();
+    public void Pause(DownloadTask task) => Engine?.Pause(task);
+    public void Resume(DownloadTask task) => Engine?.Resume(task);
+    public void PauseAll() => Engine?.PauseAll();
+    public void ResumeAll() => Engine?.ResumeAll();
 
     private void Drain()
     {

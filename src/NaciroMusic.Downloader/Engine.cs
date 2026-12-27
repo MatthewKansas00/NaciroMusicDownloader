@@ -6,7 +6,7 @@ namespace NaciroMusic.Downloader;
 
 public enum TaskState
 {
-    PENDING, RESOLVING, QUEUED, DOWNLOADING, TAGGING, DONE, FAILED, SKIPPED, CANCELLED
+    PENDING, RESOLVING, QUEUED, DOWNLOADING, TAGGING, PAUSED, DONE, FAILED, SKIPPED, CANCELLED
 }
 
 public static class TaskStateText
@@ -14,10 +14,11 @@ public static class TaskStateText
     public static string Label(this TaskState s) => s switch
     {
         TaskState.PENDING => "待处理",
-        TaskState.RESOLVING => "取地址",
+        TaskState.RESOLVING => "正在获取音源",
         TaskState.QUEUED => "排队",
         TaskState.DOWNLOADING => "下载中",
-        TaskState.TAGGING => "写标签",
+        TaskState.TAGGING => "正在写入信息",
+        TaskState.PAUSED => "已暂停",
         TaskState.DONE => "完成",
         TaskState.FAILED => "失败",
         TaskState.SKIPPED => "已存在",
@@ -31,6 +32,7 @@ public static class TaskStateText
 
 public sealed class DownloadTask
 {
+    private CancellationTokenSource _cts = new();
     public Candidate Song { get; }
     public int Index { get; }
     public TaskState State { get; set; } = TaskState.PENDING;
@@ -40,13 +42,32 @@ public sealed class DownloadTask
     public long Size { get; set; }
     public long Total { get; set; }
     public double Speed { get; set; }
-    public CancellationTokenSource Cancel { get; } = new();
+    public CancellationTokenSource Cancel => _cts;
+    /// <summary>用户按了暂停：取消当前网络操作但保留 .part，恢复时从这里续传。</summary>
+    public volatile bool Paused;
+    /// <summary>每次「暂停→恢复」递增；解析结果/下载队列里的旧条目据此作废，避免恢复后重复下载。</summary>
+    public volatile int Generation;
     public double Fraction => Total <= 0 ? 0 : Math.Min(Size / (double)Total, 1.0);
 
     public DownloadTask(Candidate song, int index) { Song = song; Index = index; }
+
+    /// <summary>暂停：置位标记并取消当前请求（.part 文件保留，续传靠 HTTP Range 接着下）。</summary>
+    public void Suspend()
+    {
+        Paused = true;
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>恢复：清掉暂停标记、换一个新的取消令牌并递增代次，由引擎重新入队。</summary>
+    public void Unsuspend()
+    {
+        Paused = false;
+        Generation++;
+        _cts = new CancellationTokenSource();
+    }
 }
 
-internal sealed record ResolvedItem(DownloadTask Task, Resolved Resolved);
+internal sealed record ResolvedItem(DownloadTask Task, Resolved Resolved, int Gen);
 
 /// <summary>
 /// 取地址线程 → 有界队列(并发×3) → N 个下载线程 → 写标签。
@@ -143,6 +164,39 @@ public sealed class DownloadEngine : IDisposable
 
     public void Cancel(DownloadTask task) => task.Cancel.Cancel();
 
+    /// <summary>暂停单个任务：运行中的中止当前请求（保留 .part 断点），排队中的直接挂起；写标签阶段太快，忽略暂停。</summary>
+    public void Pause(DownloadTask task)
+    {
+        if (task == null || task.Paused || task.State.Terminal() || task.State == TaskState.TAGGING) return;
+        task.Suspend();
+        Set(task, TaskState.PAUSED, "已暂停");
+    }
+
+    /// <summary>恢复单个已暂停的任务：重新进解析队列（播放地址会重新取），下载从 .part 续传。</summary>
+    public void Resume(DownloadTask task)
+    {
+        if (task == null || !task.Paused) return;
+        task.Unsuspend();
+        if (!_running || _stop.IsCancellationRequested) return;
+        task.Message = "";
+        Set(task, TaskState.PENDING);
+        try { _toResolve.Add(task); } catch (InvalidOperationException) { }
+    }
+
+    public void PauseAll()
+    {
+        List<DownloadTask> snapshot;
+        lock (_lock) snapshot = Tasks.Where(t => !t.State.Terminal() && !t.Paused && t.State != TaskState.TAGGING).ToList();
+        foreach (var t in snapshot) Pause(t);
+    }
+
+    public void ResumeAll()
+    {
+        List<DownloadTask> snapshot;
+        lock (_lock) snapshot = Tasks.Where(t => t.Paused).ToList();
+        foreach (var t in snapshot) Resume(t);
+    }
+
     public void CancelAll()
     {
         lock (_lock)
@@ -217,12 +271,14 @@ public sealed class DownloadEngine : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             if (!_toResolve.TryTake(out var first, 200)) continue;
+            if (first.Paused) { Set(first, TaskState.PAUSED, "已暂停"); continue; }
             if (first.Cancel.IsCancellationRequested) { Set(first, TaskState.CANCELLED, "已取消"); continue; }
             var batch = new List<DownloadTask> { first };
             var deadline = DateTimeOffset.UtcNow.AddMilliseconds(150);
             while (batch.Count < 10 && DateTimeOffset.UtcNow < deadline)
             {
                 if (!_toResolve.TryTake(out var next)) break;
+                if (next.Paused) { Set(next, TaskState.PAUSED, "已暂停"); continue; }
                 if (next.Cancel.IsCancellationRequested) { Set(next, TaskState.CANCELLED, "已取消"); continue; }
                 batch.Add(next);
             }
@@ -230,8 +286,26 @@ public sealed class DownloadEngine : IDisposable
         }
     }
 
+    /// <summary>出错/取消时：暂停中的任务记成「已暂停」，其余才记成失败。</summary>
+    private void FailOrPause(DownloadTask t, string message)
+    {
+        if (t.Paused) Set(t, TaskState.PAUSED, "已暂停");
+        else Set(t, TaskState.FAILED, message);
+    }
+
     private void ResolveBatch(List<DownloadTask> batch)
     {
+        var active = new List<DownloadTask>();
+        foreach (var t in batch)
+        {
+            if (t.Paused) { Set(t, TaskState.PAUSED, "已暂停"); continue; }
+            if (t.Cancel.IsCancellationRequested) { Set(t, TaskState.CANCELLED, "已取消"); continue; }
+            active.Add(t);
+        }
+        batch = active;
+        if (batch.Count == 0) return;
+
+        var gens = batch.ToDictionary(t => t, t => t.Generation);
         foreach (var t in batch) Set(t, TaskState.RESOLVING);
         var mids = batch.Select(t => t.Song.Mid).ToList();
         var media = batch.ToDictionary(t => t.Song.Mid, t => t.Song.MediaMid ?? "", StringComparer.Ordinal);
@@ -252,18 +326,21 @@ public sealed class DownloadEngine : IDisposable
         }
         catch (AuthError exc)
         {
-            foreach (var t in batch) Set(t, TaskState.FAILED, exc.Message);
+            foreach (var t in batch) FailOrPause(t, exc.Message);
             _stop.Cancel();
             return;
         }
         catch (Exception exc) when (exc is NaciroError or ArgumentException)
         {
-            foreach (var t in batch) Set(t, TaskState.FAILED, $"取地址失败：{exc.Message}");
+            foreach (var t in batch) FailOrPause(t, $"取地址失败：{exc.Message}");
             return;
         }
 
         foreach (var t in batch)
         {
+            // 解析期间被暂停后又恢复了：这一轮作废，交给恢复时重新入队的那一轮
+            if (t.Generation != gens[t]) continue;
+            if (t.Paused) { Set(t, TaskState.PAUSED, "已暂停"); continue; }
             if (!ok.TryGetValue(t.Song.Mid, out var res))
             {
                 Set(t, TaskState.FAILED, failed.TryGetValue(t.Song.Mid, out var reason) ? reason : "无可用播放地址");
@@ -271,11 +348,14 @@ public sealed class DownloadEngine : IDisposable
                 continue;
             }
             t.Quality = res.Quality.Label;
-            while (!_stop.IsCancellationRequested)
+            int gen = t.Generation;
+            bool queued = false;
+            while (!_stop.IsCancellationRequested && !t.Paused && t.Generation == gen)
             {
-                if (_toDownload.TryAdd(new ResolvedItem(t, res), 200)) break;
+                if (_toDownload.TryAdd(new ResolvedItem(t, res, gen), 200)) { queued = true; break; }
             }
             if (_stop.IsCancellationRequested) Set(t, TaskState.CANCELLED, "已停止");
+            else if (!queued && t.Paused && t.Generation == gen) Set(t, TaskState.PAUSED, "已暂停");
         }
     }
 
@@ -284,6 +364,8 @@ public sealed class DownloadEngine : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             if (!_toDownload.TryTake(out var item, 200)) continue;
+            if (item.Gen != item.Task.Generation) continue;   // 过期条目（暂停后已恢复过）
+            if (item.Task.Paused) { Set(item.Task, TaskState.PAUSED, "已暂停"); continue; }
             if (item.Task.Cancel.IsCancellationRequested)
             {
                 Set(item.Task, TaskState.CANCELLED, "已取消");
@@ -292,13 +374,14 @@ public sealed class DownloadEngine : IDisposable
             try { Process(item.Task, item.Resolved); }
             catch (Exception exc)
             {
-                Set(item.Task, TaskState.FAILED, $"内部错误：{exc.GetType().Name}: {exc.Message}");
+                FailOrPause(item.Task, $"内部错误：{exc.GetType().Name}: {exc.Message}");
             }
         }
     }
 
     private void Process(DownloadTask task, Resolved res)
     {
+        if (task.Paused) { Set(task, TaskState.PAUSED, "已暂停"); return; }
         var song = task.Song;
         var dest = Naming.BuildPath(Root, song, Style, task.Index, res.Quality.Label, res.Quality.Ext);
         if (!Overwrite) dest = Naming.UniquePath(dest);
@@ -316,24 +399,33 @@ public sealed class DownloadEngine : IDisposable
         var headSize = res.SizeHint > 0 ? res.SizeHint : VKey.ProbeSize(_client.Http, res.Url);
         if (VKey.LooksLikePreview(headSize, song.DurationS))
         {
-            Set(task, TaskState.FAILED, "只拿到试听片段（会员/付费限制），已拒绝保存");
+            FailOrPause(task, "只拿到试听片段（会员/付费限制），已拒绝保存");
             return;
         }
         Set(task, TaskState.DOWNLOADING);
-        var result = Fetch.Download(_client.Http, res.Url, dest, cancel: task.Cancel.Token,
+        var cts = task.Cancel;
+        int gen = task.Generation;
+        var result = Fetch.Download(_client.Http, res.Url, dest, cancel: cts.Token,
             onProgress: p =>
             {
+                if (task.Generation != gen || task.Paused) return;   // 已暂停/已恢复：旧请求的进度不要再刷
                 task.Size = p.Written;
                 task.Total = p.Total > 0 ? p.Total : headSize;
                 task.Speed = p.Speed;
                 Emit("progress", task);
             });
+        // 下载途中被暂停后又恢复了：旧请求用旧令牌，结果作废，别去动新一轮的状态
+        if (!ReferenceEquals(task.Cancel, cts)) return;
         if (!result.Ok)
         {
             task.Message = result.Error;
-            Set(task, result.Error == "已取消" ? TaskState.CANCELLED : TaskState.FAILED);
+            task.Speed = 0;
+            if (task.Paused) Set(task, TaskState.PAUSED, "已暂停");
+            else Set(task, result.Error == "已取消" ? TaskState.CANCELLED : TaskState.FAILED);
             return;
         }
+        // 取消来得太晚、文件已经下完：暂停作废，直接收尾
+        if (task.Paused) task.Paused = false;
         task.Size = result.Written;
         task.Total = result.Total > 0 ? result.Total : result.Written;
         task.Speed = 0;

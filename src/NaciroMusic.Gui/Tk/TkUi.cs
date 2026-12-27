@@ -21,18 +21,20 @@ public enum BtnKind
 /// </summary>
 public static class TkUi
 {
-    public static readonly Brush Line = Theme.Brush("#DFDFDF");
-    public static readonly Brush LineFocus = Theme.Brush("#C6C6C6");
-    public static readonly Brush HoverBg = Theme.Brush("#F4F4F4");
-    public static readonly Brush PickBg = Theme.Brush("#F0F0F0");
-    public static readonly Brush Text = Theme.Brush("#171717");
-    public static readonly Brush Muted = Theme.Brush("#8C8C8C");
-    public static readonly Brush Faint = Theme.Brush("#BDBDBD");
-    public static readonly Brush Ink = Theme.Brush("#111111");
-    public static readonly Brush Disabled = Theme.Brush("#ECECEC");
-    public static readonly Brush Ok = Theme.Brush("#1E7C51");
-    public static readonly Brush Err = Theme.Brush("#C0392B");
-    public static readonly Brush Warn = Theme.Brush("#A56A00");
+    // 这些原来是静态 readonly Brush，在类加载时就固化了颜色，深色切换不会跟着变。
+    // 改成动态属性，每次取色都按当前主题解析，自绘控件 Refresh 后即换色。
+    public static Brush Line => Theme.Brush("#DFDFDF");
+    public static Brush LineFocus => Theme.Brush("#C6C6C6");
+    public static Brush HoverBg => Theme.Brush("#F4F4F4");
+    public static Brush PickBg => Theme.Brush("#F0F0F0");
+    public static Brush Text => Theme.Brush("#171717");
+    public static Brush Muted => Theme.Brush("#8C8C8C");
+    public static Brush Faint => Theme.Brush("#BDBDBD");
+    public static Brush Ink => Theme.Brush("#111111");
+    public static Brush Disabled => Theme.Brush("#ECECEC");
+    public static Brush Ok => Theme.Brush("#1E7C51");
+    public static Brush Err => Theme.Brush("#C0392B");
+    public static Brush Warn => Theme.Brush("#A56A00");
 
     /// <summary>1px 细边框（四条线，和原版 highlightthickness=1 一样只在框内侧占 1px）。</summary>
     public static void Box(TkScene g, int x, int y, int w, int h, Brush line)
@@ -50,7 +52,8 @@ public static class TkUi
     public static void Btn(TkScene g, BtnKind kind, int x, int y, int w, int h, string text,
         int textY, bool enabled, bool hover, Fnt font, Action click, Action<bool> hovered = null)
     {
-        Brush bg = Brushes.White;
+        // null = 不填充底色（Ghost/Quiet 的默认态，直接透出背景）。
+        Brush bg = null;
         Brush fg = Text;
         Brush border = null;
 
@@ -62,8 +65,8 @@ public static class TkUi
                 if (enabled && hover) bg = HoverBg;
                 break;
             case BtnKind.Primary:
-                bg = enabled ? Ink : Disabled;
-                fg = enabled ? Brushes.White : Muted;
+                bg = enabled ? Theme.PrimaryBg : Disabled;
+                fg = enabled ? Theme.PrimaryFg : Muted;
                 break;
             case BtnKind.Quiet:
                 fg = enabled ? Muted : Faint;
@@ -71,7 +74,7 @@ public static class TkUi
                 break;
         }
 
-        if (bg != Brushes.White) g.Fill(x, y, w, h, bg);
+        if (bg != null) g.Fill(x, y, w, h, bg);
         if (border != null) Box(g, x, y, w, h, border);
         g.Text(x + w / 2, textY, text, font, fg, A.Center);
         if (click != null)

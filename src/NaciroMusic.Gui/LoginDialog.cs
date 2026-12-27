@@ -157,6 +157,7 @@ public sealed class LoginDialog : Window
         {
             Height = 54, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             FontFamily = Theme.Font, FontSize = 12, BorderBrush = Theme.BorderMid,
+            Background = Theme.Bg, Foreground = Theme.Text, CaretBrush = Theme.Text,
             Padding = new Thickness(8, 6, 8, 6),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
@@ -238,9 +239,9 @@ public sealed class LoginDialog : Window
 
     private static void StyleTab(Button button, bool active)
     {
-        button.Background = active ? Theme.Ink : Theme.Bg;
-        button.Foreground = active ? Brushes.White : Theme.Text;
-        button.BorderBrush = active ? Theme.Ink : Theme.BorderMid;
+        button.Background = active ? Theme.PrimaryBg : Theme.Bg;
+        button.Foreground = active ? Theme.PrimaryFg : Theme.Text;
+        button.BorderBrush = active ? Theme.PrimaryBg : Theme.BorderMid;
     }
 
     private void StartQr()

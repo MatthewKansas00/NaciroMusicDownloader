@@ -75,7 +75,7 @@ public static class NetEaseAccounts
                             if (string.IsNullOrEmpty(Safe(uid))) continue;
                             raw.Add(new AccountInfo(uid, Jsonx.Str(session, "source"),
                                 Jsonx.Long(session, "saved_at"), string.Equals(uid, active, StringComparison.Ordinal),
-                                "netease"));
+                                "netease", Jsonx.Str(session, "nickname"), Jsonx.Str(session, "avatar")));
                         }
                         catch { }
                     }
@@ -104,6 +104,28 @@ public static class NetEaseAccounts
             {
                 Directory.CreateDirectory(Dir);
                 NetEaseAuth.WriteAtomic(FileFor(uid), blob);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>把昵称 / 头像 URL 写回本地账号库缓存（登录后异步预取），并同步 session.bin。</summary>
+    public static void UpdateProfile(string uid, string nick, string avatar)
+    {
+        if (string.IsNullOrEmpty(Safe(uid))) return;
+        lock (Gate)
+        {
+            try
+            {
+                var path = FileFor(uid);
+                if (!File.Exists(path)) return;
+                var session = AuthStore.Decode(File.ReadAllBytes(path));
+                session["nickname"] = nick ?? "";
+                session["avatar"] = avatar ?? "";
+                var blob = AuthStore.Encode(session);
+                NetEaseAuth.WriteAtomic(path, blob);
+                if (string.Equals(uid, ActiveUin, StringComparison.Ordinal) && File.Exists(Config.NetEaseSessionFile))
+                    NetEaseAuth.WriteAtomic(Config.NetEaseSessionFile, blob);
             }
             catch { }
         }

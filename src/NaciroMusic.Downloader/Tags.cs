@@ -45,7 +45,7 @@ public static class Tags
             else if (ext is ".m4a" or ".mp4") WriteMp4(path, title, artist, album, trackNo, cover);
             return "";
         }
-        catch (Exception exc) { return $"写标签失败：{exc.GetType().Name}: {exc.Message}"; }
+        catch (Exception exc) { return $"写入歌曲信息失败：{exc.GetType().Name}: {exc.Message}"; }
     }
 
     // ------------------------------------------------------------------ ID3v2.3

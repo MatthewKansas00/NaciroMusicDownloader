@@ -39,6 +39,10 @@ public sealed class App : Application, IAppHost
     {
         Window = window;
         Download = new DownloadCenter(this);
+        // 外观主题：读偏好 + 跟随系统（含监听系统深浅色变化实时切换）
+        _theme = new ThemeManager(this);
+        _theme.Initialize();
+        Window.ApplyTheme();   // 窗口已建好，按主题上一次色
         // 挂着不关时定时看一眼：musickey 3 天过期，快到期就自动换新的，不用重新扫码
         _keepAlive = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
         _keepAlive.Tick += (_, _) => KeepAlive();
@@ -52,9 +56,31 @@ public sealed class App : Application, IAppHost
                 Window.SetAccount(false, "", Platform);
                 if (exc is not AuthError) Toast(FriendlyError.Describe(exc), "err");
             });
+
+        CheckUpdate();
+    }
+
+    /// <summary>
+    /// 启动后静默检查一次更新：从 GitHub Releases 拉最新版本比对，
+    /// 有新版才弹窗询问；无网络 / 被墙 / 限流 / 无更新一律静默忽略。
+    /// </summary>
+    private void CheckUpdate()
+    {
+        Runtime.Run(() => UpdateChecker.CheckLatest(),
+            info =>
+            {
+                if (info == null) return;
+                var dialog = new UpdateDialog(Window, info);
+                dialog.ShowDialog();
+            },
+            _ => { });
     }
 
     private DispatcherTimer _keepAlive;
+    private ThemeManager _theme;
+
+    /// <summary>外观主题管理器（设置窗口 / 系统跟随共用）。</summary>
+    public ThemeManager AppTheme => _theme;
 
     private static IMusicClient LoadPlatformClient(string platform)
         => platform == "netease" ? (IMusicClient)NetEaseAuth.LoadClient() : Auth.LoadClient();
@@ -137,6 +163,29 @@ public sealed class App : Application, IAppHost
         Window.SetAccount(client != null, client?.Uin ?? "", Platform);
         Window.OnClient(client);
         Toast(toast);
+        // 登录/切换后异步预取昵称头像，写回本地缓存（下次启动直接读，不用联网）
+        RefreshProfile(client);
+    }
+
+    /// <summary>登录成功后异步拉取昵称 / 头像 URL，写回账号库与 session 缓存。失败静默忽略。</summary>
+    private void RefreshProfile(IMusicClient client)
+    {
+        if (client == null) return;
+        var uin = client.Uin;
+        var platform = client.Platform;
+        Runtime.Run(() => client.UserInfo(), info =>
+        {
+            if (ReferenceEquals(Client, client) == false && Client != null) return;
+            var nick = Jsonx.Str(info, "nick");
+            var avatar = Jsonx.Str(info, "avatar");
+            if (string.IsNullOrWhiteSpace(nick) && string.IsNullOrWhiteSpace(avatar)) return;
+            if (platform == "netease")
+                NetEaseAccounts.UpdateProfile(uin, nick, avatar);
+            else
+                Accounts.UpdateProfile(uin, nick, avatar);
+            // 缓存写好后刷新侧栏与账号浮层，让头像昵称立即生效
+            Window.SetAccount(client != null, uin, platform);
+        }, _ => { });
     }
 
     /// <summary>侧栏平台切换：QQ 音乐 ↔ 网易云音乐。</summary>

@@ -3,9 +3,13 @@ using System.Text.Json.Nodes;
 namespace NaciroMusic.Core;
 
 /// <summary>已保存的一个登录账号（QQ 的凭证存在 accounts/&lt;uin&gt;.bin，网易云的存 netease/accounts/&lt;uid&gt;.bin）。</summary>
-public sealed record AccountInfo(string Uin, string Source, long SavedAt, bool Active, string Platform = "qq")
+public sealed record AccountInfo(string Uin, string Source, long SavedAt, bool Active, string Platform = "qq",
+    string Nick = "", string Avatar = "")
 {
-    public string Label => Platform == "netease" ? $"网易云账号 {Uin}" : $"账号 {Uin}";
+    /// <summary>显示名：优先昵称，没有昵称回退到「账号 UIN」。头像与昵称登录时预取并缓存。</summary>
+    public string Label => string.IsNullOrWhiteSpace(Nick)
+        ? (Platform == "netease" ? $"网易云账号 {Uin}" : $"账号 {Uin}")
+        : Nick;
 }
 
 /// <summary>
@@ -96,7 +100,8 @@ public static class Accounts
                             var uin = Jsonx.Str(session, "uin");
                             if (string.IsNullOrEmpty(Safe(uin))) continue;
                             raw.Add(new AccountInfo(uin, Jsonx.Str(session, "source"),
-                                Jsonx.Long(session, "saved_at"), string.Equals(uin, active, StringComparison.Ordinal)));
+                                Jsonx.Long(session, "saved_at"), string.Equals(uin, active, StringComparison.Ordinal),
+                                "qq", Jsonx.Str(session, "nick"), Jsonx.Str(session, "avatar")));
                         }
                         catch { /* 损坏的凭证跳过，不影响其它账号 */ }
                     }
@@ -126,6 +131,32 @@ public static class Accounts
             {
                 Directory.CreateDirectory(Dir);
                 WriteAtomic(FileFor(uin), blob);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// 把昵称 / 头像 URL 写回本地账号库缓存（登录后异步预取）。同时同步 session.bin（若是当前账号）。
+    /// 下次启动 List() 就能直接读出，无需再联网。写失败静默忽略。
+    /// </summary>
+    public static void UpdateProfile(string uin, string nick, string avatar)
+    {
+        if (string.IsNullOrEmpty(Safe(uin))) return;
+        lock (Gate)
+        {
+            try
+            {
+                var path = FileFor(uin);
+                if (!File.Exists(path)) return;
+                var session = AuthStore.Decode(File.ReadAllBytes(path));
+                session["nick"] = nick ?? "";
+                session["avatar"] = avatar ?? "";
+                var blob = AuthStore.Encode(session);
+                WriteAtomic(path, blob);
+                // 当前账号的 session.bin 同步一份，保持镜像关系
+                if (string.Equals(uin, ActiveUin, StringComparison.Ordinal) && File.Exists(Config.SessionFile))
+                    WriteAtomic(Config.SessionFile, blob);
             }
             catch { }
         }

@@ -11,8 +11,8 @@
     <AssemblyTitle>Naciro Music Downloader</AssemblyTitle>
     <Product>Naciro音乐下载器</Product>
     <Company>Naciro</Company>
-    <Version>1.0</Version>
-    <InformationalVersion>1.0</InformationalVersion>
+    <Version>1.1</Version>
+    <InformationalVersion>1.1</InformationalVersion>
     <ApplicationIcon>icon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

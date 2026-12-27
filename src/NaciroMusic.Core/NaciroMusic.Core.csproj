@@ -6,5 +6,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>NaciroMusic.Core</RootNamespace>
     <AssemblyName>NaciroMusic.Core</AssemblyName>
+    <Version>1.1</Version>
+    <InformationalVersion>1.1</InformationalVersion>
   </PropertyGroup>
 </Project>

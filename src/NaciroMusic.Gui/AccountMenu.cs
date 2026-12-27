@@ -22,16 +22,23 @@ public sealed class AccountMenu : Border
     public AccountMenu()
     {
         Width = 232;
-        Background = Theme.Bg;
-        BorderBrush = Theme.BorderMid;
-        BorderThickness = new Thickness(1);
+        RefreshTheme();
         Padding = new Thickness(6);
         Visibility = Visibility.Collapsed;
         Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 2, Opacity = 0.14, Color = Colors.Black };
     }
 
+    /// <summary>外框底色/边框随当前主题重取（构造时与主题切换后都会调用）。</summary>
+    public void RefreshTheme()
+    {
+        Background = Theme.Bg;
+        BorderBrush = Theme.BorderMid;
+        BorderThickness = new Thickness(1);
+    }
+
     public void Show(IReadOnlyList<AccountInfo> accounts, bool loggedIn)
     {
+        RefreshTheme();
         Child = Build(accounts, loggedIn);
         Visibility = Visibility.Visible;
     }
@@ -64,20 +71,37 @@ public sealed class AccountMenu : Border
     private UIElement MakeRow(AccountInfo acc)
     {
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var dot = new System.Windows.Shapes.Ellipse
+        // 头像（圆形）；加载不到就画一个占位圆
+        var avatarBorder = new Border
         {
-            Width = 7, Height = 7,
-            VerticalAlignment = VerticalAlignment.Center,
-            Fill = acc.Active ? Theme.Ok : Theme.Faint
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            Background = Theme.Border, ClipToBounds = true
         };
-        Grid.SetColumn(dot, 0);
-        grid.Children.Add(dot);
+        if (!string.IsNullOrEmpty(acc.Avatar))
+        {
+            var cached = AvatarCache.Peek(acc.Avatar);
+            if (cached != null)
+            {
+                avatarBorder.Child = new Image { Source = cached, Width = 24, Height = 24, Stretch = Stretch.UniformToFill };
+            }
+            else
+            {
+                AvatarCache.Fetch(acc.Avatar, img => avatarBorder.Child =
+                    new Image { Source = img, Width = 24, Height = 24, Stretch = Stretch.UniformToFill });
+            }
+        }
+        Grid.SetColumn(avatarBorder, 0);
+        grid.Children.Add(avatarBorder);
 
+        // 昵称（无昵称回退账号 ID）
         var label = Theme.Label(acc.Label, 12, Theme.Text, acc.Active ? FontWeights.SemiBold : FontWeights.Normal);
+        label.Margin = new Thickness(10, 0, 0, 0);
+        label.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
 
@@ -85,6 +109,7 @@ public sealed class AccountMenu : Border
         if (acc.Active)
         {
             right = Theme.Label("当前", 11, Theme.Muted);
+            right.VerticalAlignment = VerticalAlignment.Center;
         }
         else
         {
@@ -105,7 +130,7 @@ public sealed class AccountMenu : Border
 
         var row = new Border
         {
-            Height = 38,
+            Height = 42,
             Padding = new Thickness(8, 0, 8, 0),
             CornerRadius = new CornerRadius(2),
             Background = Brushes.Transparent,
